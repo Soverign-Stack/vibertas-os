@@ -1,83 +1,71 @@
 {
-  description = "Vibertas OS — Sovereign Node Operating System v1";
+  description = "Vibertas OS — sovereign node operating system";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.11";
-    nixos-hardware.url = "github:NixOS/nixos-hardware/master";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
   };
 
-  outputs = { self, nixpkgs, nixos-hardware }:
+  outputs = { self, nixpkgs }:
     let
-      # Shared specialArgs passed to every node
-      sharedArgs = {
-        # NATS cluster address — master node's LAN IP
-        # Update this to your actual master Pi IP after first boot
-        natsClusterHost = "192.168.1.100";
-        natsClusterPort = 4222;
+      lib = nixpkgs.lib;
 
-        # APN binary path — deployed separately via scripts/deploy-binaries.sh
-        apnBinaryPath = "/opt/vibertas/bin/apn_node";
-        dashboardBinaryPath = "/opt/vibertas/bin/server";
-        dashboardFrontendPath = "/opt/vibertas/frontend/dist";
+      # node = base + hardware profile + roles + per-node overrides
+      mkNode = { name, hardware, roles ? [ ], extra ? [ ], args ? { } }:
+        lib.nixosSystem {
+          specialArgs = {
+            nodeName = name;
+            natsClusterHost = "192.168.1.100";
+            natsClusterPort = 4222;
+            apnBinaryPath = "/opt/vibertas/bin/apn_node";
+            dashboardBinaryPath = "/opt/vibertas/bin/server";
+            dashboardFrontendPath = "/opt/vibertas/frontend/dist";
+          } // args;
+          modules = [ ./modules/vibertas-base.nix hardware ] ++ roles ++ extra;
+        };
+
+      roles = {
+        nats = ./modules/vibertas-nats.nix;
+        apn = ./modules/vibertas-apn.nix;
+        ollama = ./modules/vibertas-ollama.nix;
+        dashboard = ./modules/vibertas-dashboard.nix;
       };
     in
     {
-      # ── Node Configurations ────────────────────────────────────────────────
-
       nixosConfigurations = {
 
-        # Master node — Pi 4B 8GB
-        # Runs: NATS server, Pythia router, Dashboard, Ollama (phi-3-mini)
-        vibertas-master = nixpkgs.lib.nixosSystem {
-          system = "aarch64-linux";
-          specialArgs = sharedArgs // { nodeName = "vibertas-master"; };
-          modules = [
-            nixos-hardware.nixosModules.raspberry-pi-4
-            ./modules/vibertas-base.nix
-            ./modules/vibertas-nats.nix
-            ./modules/vibertas-apn.nix
-            ./modules/vibertas-ollama.nix
-            ./modules/vibertas-dashboard.nix
-            ./nodes/master.nix
-          ];
+        # ── Generic distribution image ─────────────────────────────────────
+        # Boots any Pi 3/4/400, gets DHCP, publishes vibertas.local, creates
+        # its node identity. Configure further with nixos-rebuild afterwards.
+        vibertas-pi = mkNode {
+          name = "vibertas";
+          hardware = ./hardware/pi.nix;
         };
 
-        # Worker A — Pi 4B 8GB
-        # Runs: APN worker, Ollama (qwen2.5:1.5b)
-        vibertas-worker-a = nixpkgs.lib.nixosSystem {
-          system = "aarch64-linux";
-          specialArgs = sharedArgs // { nodeName = "vibertas-worker-a"; };
-          modules = [
-            nixos-hardware.nixosModules.raspberry-pi-4
-            ./modules/vibertas-base.nix
-            ./modules/vibertas-apn.nix
-            ./modules/vibertas-ollama.nix
-            ./nodes/worker-a.nix
-          ];
+        # ── March 2026 test-cluster layout (roles need APN/dashboard binaries
+        #    in /opt/vibertas/bin; not yet packaged) ──────────────────────────
+        vibertas-master = mkNode {
+          name = "vibertas-master";
+          hardware = ./hardware/pi.nix;
+          roles = with roles; [ nats apn ollama dashboard ];
+          extra = [ ./nodes/master.nix ];
         };
-
-        # Worker B — Pi 4B 4GB
-        # Runs: APN worker, Ollama (qwen2.5:0.5b — fits in 4GB)
-        vibertas-worker-b = nixpkgs.lib.nixosSystem {
-          system = "aarch64-linux";
-          specialArgs = sharedArgs // { nodeName = "vibertas-worker-b"; };
-          modules = [
-            nixos-hardware.nixosModules.raspberry-pi-4
-            ./modules/vibertas-base.nix
-            ./modules/vibertas-apn.nix
-            ./modules/vibertas-ollama.nix
-            ./nodes/worker-b.nix
-          ];
+        vibertas-worker-a = mkNode {
+          name = "vibertas-worker-a";
+          hardware = ./hardware/pi.nix;
+          roles = with roles; [ apn ollama ];
+          extra = [ ./nodes/worker-a.nix ];
         };
-
+        vibertas-worker-b = mkNode {
+          name = "vibertas-worker-b";
+          hardware = ./hardware/pi.nix;
+          roles = with roles; [ apn ollama ];
+          extra = [ ./nodes/worker-b.nix ];
+        };
       };
 
-      # ── SD Card Image Builds ───────────────────────────────────────────────
-      # Run: nix build .#images.vibertas-master
-      # Produces: result/sd-image/nixos-*.img.zst
-      images = nixpkgs.lib.mapAttrs
-        (name: cfg: cfg.config.system.build.sdImage)
+      # nix build .#images.vibertas-pi  →  result/sd-image/vibertas-os-*.img.zst
+      images = lib.mapAttrs
+        (_: cfg: cfg.config.system.build.sdImage)
         self.nixosConfigurations;
-
     };
 }

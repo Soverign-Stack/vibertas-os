@@ -1,0 +1,57 @@
+name: Build Pi image
+
+# Push a tag like v0.1.0-pi-alpha (or run manually) → GitHub builds the
+# Raspberry Pi image natively on an arm64 runner and attaches it to a release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pi-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build image
+        run: nix build .#images.vibertas-pi -L
+
+      - name: Package
+        run: |
+          mkdir dist
+          src=$(find -L result/sd-image -name '*.img.zst' | head -1)
+          name=$(basename "$src" .img.zst)
+          cp -L "$src" "dist/$name.img.zst"
+          # .xz too: every flashing tool (Raspberry Pi Imager, balenaEtcher) reads it
+          zstd -dc "$src" | xz -T0 -6 > "dist/$name.img.xz"
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vibertas-pi-image
+          path: dist/
+          retention-days: 14
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          prerelease: true
+          body: |
+            Vibertas OS Raspberry Pi image (Pi 3B/3B+, Pi 4B, Pi 400, CM4. Not Pi 5).
+
+            Flash `*.img.xz` with Raspberry Pi Imager → "Use custom" (skip its OS
+            customisation step: Vibertas configures itself), or balenaEtcher.
+            Login is SSH key only: `ssh vibertas@vibertas.local`.

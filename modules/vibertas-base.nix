@@ -1,44 +1,103 @@
 { config, lib, pkgs, nodeName, ... }:
 
-{
-  # ── Boot ──────────────────────────────────────────────────────────────────
-  boot.loader.grub.enable = false;
-  boot.loader.generic-extlinux-compatible.enable = true;
+# ── Vibertas base ───────────────────────────────────────────────────────────
+# Hardware-agnostic. Every Vibertas node (Pi, Omega Forge/Bastion/Citadel,
+# VM) imports this; hardware/*.nix supplies boot + disks, roles add services.
 
-  # ── Filesystem ────────────────────────────────────────────────────────────
-  fileSystems."/" = {
-    device = "/dev/disk/by-label/NIXOS_SD";
-    fsType = "ext4";
-    options = [ "noatime" ];
-  };
+let
+  release = "0.1.0-pi-alpha";
+
+  # First-boot node identity. Independent of the APN binary: the node owns
+  # an Ed25519 key from its first second of life; APN imports it later.
+  identityInit = pkgs.writeShellScript "vibertas-identity-init" ''
+    set -eu
+    dir=/var/lib/vibertas/identity
+    install -d -m 0700 -o vibertas -g vibertas "$dir"
+    if [ ! -f "$dir/node_ed25519" ]; then
+      ${pkgs.openssh}/bin/ssh-keygen -q -t ed25519 -N "" \
+        -C "vibertas-node" -f "$dir/node_ed25519"
+      pub=$(cut -d' ' -f2 "$dir/node_ed25519.pub")
+      node_id=$(printf '%s' "$pub" | ${pkgs.coreutils}/bin/sha256sum | cut -c1-40)
+      # Claim code: what an org admin types into the Dashboard to enrol this
+      # node (enrolment endpoint not built yet). 8 chars, grouped 4-4.
+      claim=$(printf '%s' "$node_id" | tr 'a-f' 'A-F' | cut -c1-8 | sed 's/^\(....\)/\1-/')
+      ${pkgs.jq}/bin/jq -n \
+        --arg node_id "$node_id" --arg public_key "$pub" --arg claim "$claim" \
+        --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg release "${release}" \
+        '{node_id:$node_id, key_type:"ed25519", public_key:$public_key,
+          claim_code:$claim, created_at:$created, os_release:$release}' \
+        > "$dir/node.json"
+      chown vibertas:vibertas "$dir"/*
+      chmod 0600 "$dir/node_ed25519"
+      chmod 0644 "$dir/node_ed25519.pub" "$dir/node.json"
+      echo "Vibertas: new node identity $node_id (claim code $claim)"
+    else
+      echo "Vibertas: node identity present ($(${pkgs.jq}/bin/jq -r .node_id "$dir/node.json"))"
+    fi
+  '';
+
+  # Operator drop-ins on the FAT boot partition (readable from any laptop):
+  #   vibertas/authorized_keys   extra SSH public keys for user `vibertas`
+  #   vibertas/wifi.env          SSID=... and PSK=...  (WPA2/WPA3-personal)
+  provisionInit = pkgs.writeShellScript "vibertas-provision" ''
+    set -eu
+    src=/boot/firmware/vibertas
+    install -d -m 0755 /var/lib/vibertas/ssh
+    if [ -f "$src/authorized_keys" ]; then
+      install -m 0644 "$src/authorized_keys" /var/lib/vibertas/ssh/authorized_keys
+      echo "Vibertas: imported SSH keys from boot partition"
+    fi
+    if [ -f "$src/wifi.env" ]; then
+      SSID=""; PSK=""
+      # shellcheck disable=SC1090
+      . "$src/wifi.env"
+      if [ -n "$SSID" ] && ! ${pkgs.networkmanager}/bin/nmcli -t -f NAME connection show | grep -qx vibertas-wifi; then
+        ${pkgs.networkmanager}/bin/nmcli connection add type wifi con-name vibertas-wifi \
+          ssid "$SSID" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
+          connection.autoconnect yes
+        ${pkgs.networkmanager}/bin/nmcli connection up vibertas-wifi || true
+        echo "Vibertas: Wi-Fi profile created for $SSID"
+      fi
+    fi
+  '';
+
+  # `vibertas-status` — one-screen node summary for the operator.
+  statusCmd = pkgs.writeShellScriptBin "vibertas-status" ''
+    id=/var/lib/vibertas/identity/node.json
+    echo "Vibertas OS ${release}  —  $(hostname)"
+    if [ -r "$id" ]; then
+      echo "  node id     $(${pkgs.jq}/bin/jq -r .node_id "$id")"
+      echo "  claim code  $(${pkgs.jq}/bin/jq -r .claim_code "$id")"
+    else
+      echo "  node id     (not generated yet)"
+    fi
+    echo "  addresses   $(${pkgs.iproute2}/bin/ip -4 -br addr | grep -v '^lo' | ${pkgs.gawk}/bin/awk '{print $1"="$3}' | tr '\n' ' ')"
+    echo "  uptime     $(uptime)"
+    echo "  disk        $(df -h / | ${pkgs.gawk}/bin/awk 'NR==2{print $3" used / "$2}')"
+    echo "  memory      $(free -h | ${pkgs.gawk}/bin/awk '/Mem:/{print $3" used / "$2}')"
+  '';
+in
+{
+  # ── Identity of the OS itself ─────────────────────────────────────────────
+  system.nixos.distroName = "Vibertas OS";
+  system.nixos.distroId = "vibertas";
+  environment.etc."vibertas/release".text = release + "\n";
 
   # ── Networking ────────────────────────────────────────────────────────────
   networking = {
-    hostName = nodeName;
-
-    # Mesh-first: prefer LAN, WAN is fallback only
-    nameservers = [
-      "127.0.0.1"    # local CoreDNS (.apn/.mesh resolution)
-      "1.1.1.1"      # WAN fallback
-    ];
+    hostName = lib.mkDefault nodeName;
+    networkmanager.enable = true;   # Ethernet DHCP out of the box, Wi-Fi via drop-in
+    # Mesh DNS (.apn/.mesh via local CoreDNS) arrives with the mesh role.
+    # Until then use DHCP-provided resolvers.
 
     firewall = {
       enable = true;
-      allowedTCPPorts = [
-        22     # SSH
-        3000   # Dashboard
-        4222   # NATS client
-        6222   # NATS cluster (inter-node)
-        8333   # APN node API
-        11434  # Ollama inference
-      ];
-      allowedUDPPorts = [
-        5353   # mDNS
-      ];
+      allowedTCPPorts = [ 22 ];      # roles open their own ports
+      allowedUDPPorts = [ 5353 ];    # mDNS
     };
   };
 
-  # mDNS — nodes discover each other on LAN without DNS server
+  # mDNS — reachable as <hostname>.local without any DNS server
   services.avahi = {
     enable = true;
     nssmdns4 = true;
@@ -49,84 +108,95 @@
     };
   };
 
-  # ── SSH ───────────────────────────────────────────────────────────────────
+  # ── SSH: key-only ─────────────────────────────────────────────────────────
   services.openssh = {
     enable = true;
     settings = {
       PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
     };
+    # Keys dropped on the boot partition (see provisionInit)
+    authorizedKeysFiles = [ "/var/lib/vibertas/ssh/authorized_keys" ];
   };
 
-  # Add your public key here — same key for all nodes
+  users.mutableUsers = false;
+  users.groups.vibertas = { };
   users.users.vibertas = {
     isNormalUser = true;
-    extraGroups = [ "wheel" "docker" ];
-    openssh.authorizedKeys.keys = [
-      # REPLACE with your actual SSH public key
-      "ssh-ed25519 AAAA... your-key-here"
-    ];
+    group = "vibertas";
+    extraGroups = [ "wheel" "networkmanager" ];
+    # Keys baked into every image: keys/authorized_keys in this repo.
+    openssh.authorizedKeys.keyFiles = [ ../keys/authorized_keys ];
   };
-
   security.sudo.wheelNeedsPassword = false;
 
-  # ── System Packages ───────────────────────────────────────────────────────
+  # ── Nix: flakes on, remote deploys from the workstation allowed ───────────
+  nix.settings = {
+    experimental-features = [ "nix-command" "flakes" ];
+    trusted-users = [ "root" "@wheel" ];
+    auto-optimise-store = true;
+  };
+  nix.gc = {
+    automatic = true;
+    dates = "weekly";
+    options = "--delete-older-than 14d";
+  };
+
+  # ── Packages ──────────────────────────────────────────────────────────────
   environment.systemPackages = with pkgs; [
-    curl
-    wget
-    git
-    htop
-    jq
-    sqlite
-    natscli   # nats CLI for debugging mesh
-    vim
+    statusCmd
+    curl wget git htop jq sqlite vim
+    natscli            # mesh debugging
+    usbutils pciutils  # hardware inspection
   ];
 
-  # ── Vibertas Data Directory ───────────────────────────────────────────────
+  # ── State directories ─────────────────────────────────────────────────────
   systemd.tmpfiles.rules = [
+    "d /var/lib/vibertas      0755 vibertas vibertas -"
+    "d /var/lib/vibertas/ssh  0755 root     root     -"
     "d /opt/vibertas          0755 vibertas vibertas -"
     "d /opt/vibertas/bin      0755 vibertas vibertas -"
-    "d /opt/vibertas/data     0755 vibertas vibertas -"
-    "d /opt/vibertas/frontend 0755 vibertas vibertas -"
-    "d /var/lib/vibertas      0755 vibertas vibertas -"
   ];
 
-  # ── First-Boot Identity Generation ────────────────────────────────────────
-  # Generates unique Ed25519 keypair on first boot if not present
+  # ── First boot ────────────────────────────────────────────────────────────
   systemd.services.vibertas-identity-init = {
-    description = "Vibertas Node Identity Initialization";
+    description = "Vibertas node identity (Ed25519)";
     wantedBy = [ "multi-user.target" ];
-    before = [ "vibertas-apn.service" ];
+    after = [ "systemd-tmpfiles-setup.service" ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      User = "vibertas";
+      ExecStart = identityInit;
+      StandardOutput = "journal+console";
     };
-    script = ''
-      IDENTITY_FILE="/var/lib/vibertas/node_identity.json"
-      if [ ! -f "$IDENTITY_FILE" ]; then
-        echo "Generating new node identity for ${nodeName}..."
-        # APN node generates its own identity on first run with --init flag
-        /opt/vibertas/bin/apn_node --init --identity-path "$IDENTITY_FILE" || true
-        echo "Node identity created."
-      else
-        echo "Node identity already exists, skipping."
-      fi
-    '';
   };
+
+  systemd.services.vibertas-provision = {
+    description = "Vibertas boot-partition provisioning (SSH keys, Wi-Fi)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "NetworkManager.service" "local-fs.target" ];
+    wants = [ "NetworkManager.service" ];
+    before = [ "sshd.service" ];
+    unitConfig.ConditionPathIsDirectory = "/boot/firmware/vibertas";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = provisionInit;
+      StandardOutput = "journal+console";
+    };
+  };
+
+  # Console banner shows how to reach the node.
+  services.getty.helpLine = lib.mkForce ''
+
+    Vibertas OS ${release}   IP: \4   ssh vibertas@\n.local
+    Run `vibertas-status` after login for node id and claim code.
+  '';
 
   # ── Locale / Time ─────────────────────────────────────────────────────────
   time.timeZone = "UTC";
   i18n.defaultLocale = "en_US.UTF-8";
 
-  # ── Raspberry Pi 4 Hardware ───────────────────────────────────────────────
-  hardware = {
-    enableRedistributableFirmware = true;
-    raspberry-pi."4".apply-overlays-dtmerge.enable = true;
-  };
-
-  # GPU memory split — give more to CPU for inference workloads
-  hardware.raspberry-pi."4".fkms-3d.enable = false;
-
-  system.stateVersion = "24.11";
+  system.stateVersion = "26.05";
 }

@@ -43,4 +43,6 @@
     "d /var/lib/nats            0755 nats nats -"
     "d /var/lib/nats/jetstream  0755 nats nats -"
   ];
+
+  networking.firewall.allowedTCPPorts = [ 4222 6222 ];  # NATS client + cluster
 }

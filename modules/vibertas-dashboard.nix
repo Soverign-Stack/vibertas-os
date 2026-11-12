@@ -51,4 +51,6 @@
       NORA_LLM_MODEL=claude-sonnet-4-20250514
     '';
   };
+
+  networking.firewall.allowedTCPPorts = [ 3000 ];  # Dashboard
 }

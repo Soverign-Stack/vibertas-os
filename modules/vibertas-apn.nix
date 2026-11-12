@@ -64,4 +64,6 @@
     heartbeat_interval_secs = 30
     vibe_per_heartbeat = 0.1
   '';
+
+  networking.firewall.allowedTCPPorts = [ 8333 ];  # APN node API
 }
