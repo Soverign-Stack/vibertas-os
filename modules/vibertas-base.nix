@@ -18,19 +18,19 @@ let
         -C "vibertas-node" -f "$dir/node_ed25519"
       pub=$(cut -d' ' -f2 "$dir/node_ed25519.pub")
       node_id=$(printf '%s' "$pub" | ${pkgs.coreutils}/bin/sha256sum | cut -c1-40)
-      # Claim code: what an org admin types into the Dashboard to enrol this
-      # node (enrolment endpoint not built yet). 8 chars, grouped 4-4.
-      claim=$(printf '%s' "$node_id" | tr 'a-f' 'A-F' | cut -c1-8 | sed 's/^\(....\)/\1-/')
+      # This is the OS host identity. The APN identity and its secret claim
+      # code belong to apn_node (see vibertas-apn.nix); a claim code derived
+      # from the public node id would let anyone who sees the id claim it.
       ${pkgs.jq}/bin/jq -n \
-        --arg node_id "$node_id" --arg public_key "$pub" --arg claim "$claim" \
+        --arg node_id "$node_id" --arg public_key "$pub" \
         --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg release "${release}" \
         '{node_id:$node_id, key_type:"ed25519", public_key:$public_key,
-          claim_code:$claim, created_at:$created, os_release:$release}' \
+          created_at:$created, os_release:$release}' \
         > "$dir/node.json"
       chown vibertas:vibertas "$dir"/*
       chmod 0600 "$dir/node_ed25519"
       chmod 0644 "$dir/node_ed25519.pub" "$dir/node.json"
-      echo "Vibertas: new node identity $node_id (claim code $claim)"
+      echo "Vibertas: new host identity $node_id"
     else
       echo "Vibertas: node identity present ($(${pkgs.jq}/bin/jq -r .node_id "$dir/node.json"))"
     fi
@@ -66,10 +66,21 @@ let
     id=/var/lib/vibertas/identity/node.json
     echo "Vibertas OS ${release}  —  $(hostname)"
     if [ -r "$id" ]; then
-      echo "  node id     $(${pkgs.jq}/bin/jq -r .node_id "$id")"
-      echo "  claim code  $(${pkgs.jq}/bin/jq -r .claim_code "$id")"
+      echo "  host id     $(${pkgs.jq}/bin/jq -r .node_id "$id")"
     else
-      echo "  node id     (not generated yet)"
+      echo "  host id     (not generated yet)"
+    fi
+    apn=/opt/vibertas/bin/apn_node
+    if [ -x "$apn" ]; then
+      apn_env="APN_DATA_DIR=/var/lib/vibertas/apn"
+      if [ "$(id -un)" = vibertas ]; then
+        echo "  apn         $(env $apn_env $apn status 2>&1 | tr '\n' ' ')"
+        echo "  claim code  $(env $apn_env $apn claim-code 2>&1 | tail -1)"
+      else
+        echo "  apn         run as user vibertas to see node status and claim code"
+      fi
+    else
+      echo "  apn         apn_node not installed in /opt/vibertas/bin"
     fi
     echo "  addresses   $(${pkgs.iproute2}/bin/ip -4 -br addr | grep -v '^lo' | ${pkgs.gawk}/bin/awk '{print $1"="$3}' | tr '\n' ' ')"
     echo "  uptime     $(uptime)"
@@ -191,7 +202,7 @@ in
   services.getty.helpLine = lib.mkForce ''
 
     Vibertas OS ${release}   IP: \4   ssh vibertas@\n.local
-    Run `vibertas-status` after login for node id and claim code.
+    Run `vibertas-status` after login for node status and APN claim code.
   '';
 
   # ── Locale / Time ─────────────────────────────────────────────────────────
