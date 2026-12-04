@@ -28,6 +28,7 @@
         apn = ./modules/vibertas-apn.nix;
         ollama = ./modules/vibertas-ollama.nix;
         dashboard = ./modules/vibertas-dashboard.nix;
+        tailscale = ./modules/vibertas-tailscale.nix;
       };
     in
     {
@@ -39,6 +40,7 @@
         vibertas-pi = mkNode {
           name = "vibertas";
           hardware = ./hardware/pi.nix;
+          roles = with roles; [ tailscale ];
         };
 
         # ── March 2026 test-cluster layout (roles need APN/dashboard binaries

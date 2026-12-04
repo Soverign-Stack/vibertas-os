@@ -20,7 +20,7 @@ Planned hardware profiles: `pi5.nix` (Pi 5 / CM5, vendor kernel) and
 Tested target: Raspberry Pi 4B 8GB.
 
 1. Download `vibertas-os-*-pi.img.xz` from the repo's
-   [Releases](https://github.com/KingBodhi/vibertas-os/releases). GitHub builds it
+   [Releases](https://github.com/Soverign-Stack/vibertas-os/releases). GitHub builds it
    on every `v*` tag (`.github/workflows/build-image.yml`).
 2. Open Raspberry Pi Imager → **Choose OS → Use custom** → pick the `.img.xz`
    → choose the SD card → **Next**. When it offers OS customisation, choose
@@ -56,6 +56,18 @@ vibertas-status                       # node id, claim code, addresses
 No-rebuild setup: put these on the FAT boot partition, under `vibertas/`:
 - `authorized_keys`: extra SSH public keys
 - `wifi.env`: `SSID=...` and `PSK=...`
+
+## Join the tailnet (remote management)
+
+The `vibertas-pi` config includes Tailscale. A node flashed from an older image
+picks it up by rebuilding itself straight from GitHub (run on the Pi):
+
+```bash
+sudo nixos-rebuild switch --flake github:Soverign-Stack/vibertas-os#vibertas-pi
+sudo tailscale up            # open the printed URL and approve the node
+```
+
+After that the node is reachable from any machine on the tailnet.
 
 ## Configure a running node
 
