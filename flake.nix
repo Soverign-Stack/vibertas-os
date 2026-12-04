@@ -43,6 +43,16 @@
           roles = with roles; [ tailscale ];
         };
 
+        # ── Pi running an APN node (first field pilot, Dec 2026) ───────────
+        # Same as vibertas-pi plus the apn role. Switch a flashed Pi to it
+        # with: sudo nixos-rebuild switch --flake .#vibertas-pi-apn
+        # after copying apn_node to /opt/vibertas/bin.
+        vibertas-pi-apn = mkNode {
+          name = "vibertas";
+          hardware = ./hardware/pi.nix;
+          roles = with roles; [ apn ];
+        };
+
         # ── March 2026 test-cluster layout (roles need APN/dashboard binaries
         #    in /opt/vibertas/bin; not yet packaged) ──────────────────────────
         vibertas-master = mkNode {
