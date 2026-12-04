@@ -50,7 +50,7 @@
         vibertas-pi-apn = mkNode {
           name = "vibertas";
           hardware = ./hardware/pi.nix;
-          roles = with roles; [ apn ];
+          roles = with roles; [ tailscale apn ];
         };
 
         # ── March 2026 test-cluster layout (roles need APN/dashboard binaries
